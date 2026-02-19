@@ -32,6 +32,8 @@ yarn-error.*
 
 # local env files
 .env*.local
+.env.example
+.env
 
 # typescript
 *.tsbuildinfo
@@ -39,3 +41,10 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# files i wanna keep local
+AGENTS.md
+IMPLEMENTATION_PLAN.md
+Nowr - Real-Time Nightlife Social App Implementation Plan.md
+instructional-for-app-functionality.md
+user-flow-and-MVP-product-specification.md
