@@ -1,7 +1,14 @@
 import { create } from 'zustand';
 import { supabase, Tables, Channels } from '@/services/supabase';
+import { useAuthStore } from './authStore';
+import { getErrorMessage } from '@/utils/errors';
 import type { Presence, Intent, Venue, User } from '@/types';
 import { RealtimeChannel } from '@supabase/supabase-js';
+
+// Helper to get current user ID from auth store
+const getCurrentUserId = (): string | null => {
+  return useAuthStore.getState().clerkId;
+};
 
 // Default presence duration: 2 hours
 const PRESENCE_DURATION_MS = 2 * 60 * 60 * 1000;
@@ -41,8 +48,8 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
 
   goLive: async (venue, intent, wingMode = false) => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error('Not authenticated');
+      const userId = getCurrentUserId();
+      if (!userId) throw new Error('Please sign in to go live');
 
       const expiresAt = new Date(Date.now() + PRESENCE_DURATION_MS).toISOString();
       
@@ -50,7 +57,7 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
       const { error } = await supabase
         .from(Tables.PRESENCE)
         .upsert({
-          user_id: user.id,
+          user_id: userId,
           venue_id: venue.id,
           intent,
           is_visible: true,
@@ -60,7 +67,10 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
           onConflict: 'user_id',
         });
 
-      if (error) throw error;
+      if (error) {
+        console.error('[goLive] Error:', error);
+        throw new Error(getErrorMessage(error));
+      }
 
       set({
         isVisible: true,
@@ -74,19 +84,20 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
       
       return { error: null };
     } catch (error) {
-      return { error: error as Error };
+      const message = error instanceof Error ? error.message : getErrorMessage(error);
+      return { error: new Error(message) };
     }
   },
 
   goOffline: async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      const userId = getCurrentUserId();
+      if (!userId) return;
 
       await supabase
         .from(Tables.PRESENCE)
         .update({ is_visible: false })
-        .eq('user_id', user.id);
+        .eq('user_id', userId);
 
       get().unsubscribe();
       
@@ -103,26 +114,26 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
   },
 
   updateIntent: async (intent) => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
+    const userId = getCurrentUserId();
+    if (!userId) return;
 
     await supabase
       .from(Tables.PRESENCE)
       .update({ intent })
-      .eq('user_id', user.id);
+      .eq('user_id', userId);
 
     set({ intent });
   },
 
   toggleWingMode: async () => {
     const { wingMode } = get();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
+    const userId = getCurrentUserId();
+    if (!userId) return;
 
     await supabase
       .from(Tables.PRESENCE)
       .update({ wing_mode: !wingMode })
-      .eq('user_id', user.id);
+      .eq('user_id', userId);
 
     set({ wingMode: !wingMode });
   },
@@ -165,7 +176,7 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
   fetchNearbyUsers: async (venueId) => {
     set({ isLoading: true });
     try {
-      const { data: { user: currentUser } } = await supabase.auth.getUser();
+      const currentUserId = getCurrentUserId();
       
       const { data, error } = await supabase
         .from(Tables.PRESENCE)
@@ -176,7 +187,7 @@ export const usePresenceStore = create<PresenceState>((set, get) => ({
         .eq('venue_id', venueId)
         .eq('is_visible', true)
         .gt('expires_at', new Date().toISOString())
-        .neq('user_id', currentUser?.id || '');
+        .neq('user_id', currentUserId || '');
 
       if (error) throw error;
       

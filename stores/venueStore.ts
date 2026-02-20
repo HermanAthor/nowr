@@ -1,53 +1,48 @@
 import { create } from 'zustand';
 import { supabase, Tables } from '@/services/supabase';
+import { findAndSaveNearbyVenues, findClosestVenue } from '@/services/places';
 import type { Venue, Coordinates } from '@/types';
 
 interface VenueState {
   nearbyVenues: Venue[];
   currentVenue: Venue | null;
+  detectedVenue: Venue | null; // Auto-detected closest venue
   isLoading: boolean;
+  lastFetchCoords: Coordinates | null;
   
   // Actions
   fetchNearbyVenues: (coords: Coordinates) => Promise<void>;
   setCurrentVenue: (venue: Venue | null) => void;
+  autoDetectVenue: (coords: Coordinates) => void;
   getVenueById: (venueId: string) => Promise<Venue | null>;
+  clearVenues: () => void;
 }
 
 export const useVenueStore = create<VenueState>((set, get) => ({
   nearbyVenues: [],
   currentVenue: null,
+  detectedVenue: null,
   isLoading: false,
+  lastFetchCoords: null,
 
   fetchNearbyVenues: async (coords) => {
     set({ isLoading: true });
     try {
-      // Fetch venues within ~500m radius
-      // Note: In production, use PostGIS or a proper geospatial query
-      const { data, error } = await supabase
-        .from(Tables.VENUES)
-        .select('*')
-        .gte('lat', coords.latitude - 0.005)
-        .lte('lat', coords.latitude + 0.005)
-        .gte('lng', coords.longitude - 0.005)
-        .lte('lng', coords.longitude + 0.005);
-
-      if (error) throw error;
+      // Use Places API to find nearby venues
+      const venues = await findAndSaveNearbyVenues(coords);
       
-      // Get active counts for each venue
-      const venuesWithCounts = await Promise.all(
-        (data || []).map(async (venue) => {
-          const { count } = await supabase
-            .from(Tables.PRESENCE)
-            .select('*', { count: 'exact', head: true })
-            .eq('venue_id', venue.id)
-            .eq('is_visible', true)
-            .gt('expires_at', new Date().toISOString());
-          
-          return { ...venue, active_count: count || 0 } as Venue;
-        })
+      // Sort by active count (most active first)
+      const sortedVenues = venues.sort((a, b) => 
+        (b.active_count || 0) - (a.active_count || 0)
       );
-
-      set({ nearbyVenues: venuesWithCounts });
+      
+      set({ 
+        nearbyVenues: sortedVenues,
+        lastFetchCoords: coords,
+      });
+      
+      // Auto-detect closest venue
+      get().autoDetectVenue(coords);
     } catch (error) {
       console.error('Error fetching venues:', error);
     } finally {
@@ -59,6 +54,20 @@ export const useVenueStore = create<VenueState>((set, get) => ({
     set({ currentVenue: venue });
   },
 
+  autoDetectVenue: (coords) => {
+    const { nearbyVenues, currentVenue } = get();
+    
+    // Find closest venue within 100m
+    const closest = findClosestVenue(coords, nearbyVenues, 100);
+    
+    set({ detectedVenue: closest });
+    
+    // Auto-set as current venue if none selected
+    if (!currentVenue && closest) {
+      set({ currentVenue: closest });
+    }
+  },
+
   getVenueById: async (venueId) => {
     const { data, error } = await supabase
       .from(Tables.VENUES)
@@ -68,5 +77,14 @@ export const useVenueStore = create<VenueState>((set, get) => ({
 
     if (error) return null;
     return data as Venue;
+  },
+
+  clearVenues: () => {
+    set({
+      nearbyVenues: [],
+      currentVenue: null,
+      detectedVenue: null,
+      lastFetchCoords: null,
+    });
   },
 }));

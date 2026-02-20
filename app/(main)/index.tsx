@@ -1,9 +1,12 @@
 import { useState, useEffect } from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
+import { View, Text, Pressable, ScrollView, ActivityIndicator, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { FontAwesome } from '@expo/vector-icons';
 import { Button, Card, IntentBadge } from '@/components/ui';
+import { LocationPermission } from '@/components/LocationPermission';
+import { VenuePicker } from '@/components/VenuePicker';
+import { useLocation } from '@/hooks/useLocation';
 import { useAuthStore, useVenueStore, usePresenceStore } from '@/stores';
 import type { Intent, Venue } from '@/types';
 
@@ -16,17 +19,73 @@ const INTENTS: { value: Intent; icon: string; label: string; description: string
 
 export default function HomeScreen() {
   const { user } = useAuthStore();
-  const { currentVenue, nearbyVenues } = useVenueStore();
+  const { currentVenue, nearbyVenues, detectedVenue, isLoading: venuesLoading, fetchNearbyVenues, setCurrentVenue } = useVenueStore();
   const { isVisible, intent, goLive, goOffline } = usePresenceStore();
+  const { location, permissionStatus, isLoading: locationLoading, isRequestingPermission, error: locationError, requestPermission, refreshLocation } = useLocation();
+  
   const [selectedIntent, setSelectedIntent] = useState<Intent | null>(null);
   const [showIntentSelector, setShowIntentSelector] = useState(false);
+  const [showVenuePicker, setShowVenuePicker] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isGoingLive, setIsGoingLive] = useState(false);
+  const [goLiveError, setGoLiveError] = useState<string | null>(null);
+
+  // Fetch nearby venues when location is available
+  useEffect(() => {
+    if (location && permissionStatus === 'granted') {
+      fetchNearbyVenues(location);
+    }
+  }, [location, permissionStatus]);
+
+  // Handle pull-to-refresh
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    const newLocation = await refreshLocation();
+    if (newLocation) {
+      await fetchNearbyVenues(newLocation);
+    }
+    setIsRefreshing(false);
+  };
+
+  // Show location permission screen if needed
+  if (permissionStatus !== 'granted') {
+    return (
+      <SafeAreaView className="flex-1 bg-background">
+        <LocationPermission
+          status={permissionStatus}
+          isRequesting={isRequestingPermission}
+          onRequestPermission={requestPermission}
+          error={locationError}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  // Show loading while getting initial location
+  if (locationLoading && !location) {
+    return (
+      <SafeAreaView className="flex-1 bg-background items-center justify-center">
+        <ActivityIndicator size="large" color="#8B5CF6" />
+        <Text className="text-text-secondary mt-4">Finding your location...</Text>
+      </SafeAreaView>
+    );
+  }
 
   const handleGoLive = async () => {
     if (!currentVenue || !selectedIntent) return;
     
+    setIsGoingLive(true);
+    setGoLiveError(null);
+    
     const result = await goLive(currentVenue, selectedIntent);
-    if (!result.error) {
+    
+    setIsGoingLive(false);
+    
+    if (result.error) {
+      setGoLiveError(result.error.message);
+    } else {
       setShowIntentSelector(false);
+      setSelectedIntent(null);
       router.push('/(main)/radar');
     }
   };
@@ -37,7 +96,16 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-background">
-      <ScrollView className="flex-1 px-4">
+      <ScrollView 
+        className="flex-1 px-4"
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor="#8B5CF6"
+          />
+        }
+      >
         {/* Header */}
         <View className="pt-4 pb-6">
           <Text className="text-3xl font-bold text-text">
@@ -83,20 +151,38 @@ export default function HomeScreen() {
                       </Text>
                     </View>
                   </View>
-                  <Pressable onPress={() => {}}>
+                  <Pressable onPress={() => setShowVenuePicker(true)}>
                     <Text className="text-primary">Change</Text>
                   </Pressable>
                 </View>
               </Card>
             ) : (
               <Card className="mb-4">
-                <View className="items-center py-4">
-                  <FontAwesome name="map-marker" size={32} color="#737373" />
-                  <Text className="text-text-secondary mt-2">No venue detected</Text>
-                  <Text className="text-text-muted text-sm">
-                    Move closer to a venue or select one manually
-                  </Text>
-                </View>
+                <Pressable onPress={() => setShowVenuePicker(true)} className="items-center py-4">
+                  {venuesLoading ? (
+                    <>
+                      <ActivityIndicator size="small" color="#8B5CF6" />
+                      <Text className="text-text-secondary mt-2">Finding nearby venues...</Text>
+                    </>
+                  ) : nearbyVenues.length > 0 ? (
+                    <>
+                      <FontAwesome name="map-marker" size={32} color="#8B5CF6" />
+                      <Text className="text-text mt-2">Select a venue</Text>
+                      <Text className="text-text-muted text-sm">
+                        {nearbyVenues.length} venues found nearby
+                      </Text>
+                    </>
+                  ) : (
+                    <>
+                      <FontAwesome name="map-marker" size={32} color="#737373" />
+                      <Text className="text-text-secondary mt-2">No venues nearby</Text>
+                      <Text className="text-text-muted text-sm">
+                        Search for a venue manually
+                      </Text>
+                    </>
+                  )}
+                  <Text className="text-primary text-sm mt-2">Tap to select</Text>
+                </Pressable>
               </Card>
             )}
 
@@ -142,17 +228,26 @@ export default function HomeScreen() {
                   ))}
                 </View>
 
+                {goLiveError && (
+                  <Text className="text-error text-center mt-4">{goLiveError}</Text>
+                )}
+
                 <View className="flex-row gap-3 mt-6">
                   <Button 
                     variant="ghost" 
-                    onPress={() => setShowIntentSelector(false)}
+                    onPress={() => {
+                      setShowIntentSelector(false);
+                      setGoLiveError(null);
+                    }}
                     className="flex-1"
+                    disabled={isGoingLive}
                   >
                     Cancel
                   </Button>
                   <Button 
                     onPress={handleGoLive}
-                    disabled={!selectedIntent}
+                    disabled={!selectedIntent || isGoingLive}
+                    loading={isGoingLive}
                     className="flex-1"
                   >
                     Go Live
@@ -173,6 +268,18 @@ export default function HomeScreen() {
           </>
         )}
       </ScrollView>
+
+      {/* Venue Picker Modal */}
+      <VenuePicker
+        visible={showVenuePicker}
+        onClose={() => setShowVenuePicker(false)}
+        onSelect={(venue) => {
+          setCurrentVenue(venue);
+          setShowVenuePicker(false);
+        }}
+        nearbyVenues={nearbyVenues}
+        currentLocation={location}
+      />
     </SafeAreaView>
   );
 }
